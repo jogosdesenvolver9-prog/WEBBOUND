@@ -77,13 +77,13 @@ jobs:
           from pathlib import Path
           p = Path("project/project.godot")
           lines = p.read_text(encoding="utf-8").splitlines()
-          setting = "rendering/rendering/textures/vram_compression/import_etc2_astc=true"
-          if not any(line.strip().startswith("rendering/textures/vram_compression/import_etc2_astc=") for line in lines):
+          setting = "textures/vram_compression/import_etc2_astc=true"
+          if not any(line.strip().startswith("textures/vram_compression/import_etc2_astc=") for line in lines):
               if "[rendering]" in lines:
                   lines.insert(lines.index("[rendering]") + 1, setting)
               else:
                   lines.extend(["", "[rendering]", setting])
-          p.write_text("\\n".join(lines) + "\\n", encoding="utf-8")
+          p.write_text("\n".join(lines) + "\n", encoding="utf-8")
           PY
 
           echo "Android export preset:"
