@@ -122,20 +122,48 @@ jobs:
           } > "${SETTINGS_FILE}"
           cat "${SETTINGS_FILE}"
 
+      - name: 6c. Locate Godot project directory
+        run: |
+          set -euo pipefail
+          echo "Repository layout:"
+          ls -la "${GITHUB_WORKSPACE}"
+          if [ -f "${GITHUB_WORKSPACE}/project.godot" ]; then
+            FOUND_DIR="${GITHUB_WORKSPACE}"
+          elif [ -f "${GITHUB_WORKSPACE}/webbound/project.godot" ]; then
+            FOUND_DIR="${GITHUB_WORKSPACE}/webbound"
+          else
+            PROJECT_FILE="$(find "${GITHUB_WORKSPACE}" -maxdepth 3 -name 'project.godot' | head -n 1 || true)"
+            if [ -z "${PROJECT_FILE}" ]; then
+              echo "::error::project.godot not found in repository! Make sure you uploaded project.godot, scenes/, scripts/, assets/ and export_presets.cfg."
+              find "${GITHUB_WORKSPACE}" -maxdepth 3
+              exit 1
+            fi
+            FOUND_DIR="$(dirname "${PROJECT_FILE}")"
+          fi
+          echo "PROJECT_DIR=${FOUND_DIR}" | tee -a "$GITHUB_ENV"
+          echo "Found project.godot at: ${FOUND_DIR}/project.godot"
+          if ! grep -q 'run/main_scene=' "${FOUND_DIR}/project.godot"; then
+            echo "::error::run/main_scene is missing from ${FOUND_DIR}/project.godot!"
+            cat "${FOUND_DIR}/project.godot"
+            exit 1
+          fi
+          grep -n 'run/main_scene=' "${FOUND_DIR}/project.godot"
+
       - name: 7. Import project assets
         run: |
           set -o pipefail
-          godot --headless --path . --import --quit 2>&1 | tee "${LOGS_DIR}/import.log"
+          godot --headless --path "${PROJECT_DIR}" --import 2>&1 | tee "${GITHUB_WORKSPACE}/${LOGS_DIR}/import.log"
 
       - name: 8. Validate GDScript files
         run: |
           set -o pipefail
-          : > "${LOGS_DIR}/check.log"
-          for script_file in $(find scripts tests -name '*.gd' | sort); do
-            echo "--- Checking ${script_file} ---" | tee -a "${LOGS_DIR}/check.log"
-            godot --headless --path . --script "${script_file}" --check-only --quit 2>&1 | tee -a "${LOGS_DIR}/check.log" || true
+          LOG_FILE="${GITHUB_WORKSPACE}/${LOGS_DIR}/check.log"
+          : > "${LOG_FILE}"
+          for script_file in $(cd "${PROJECT_DIR}" && find scripts tests -name '*.gd' | sort); do
+            echo "--- Checking ${script_file} ---" | tee -a "${LOG_FILE}"
+            godot --headless --path "${PROJECT_DIR}" --script "res://${script_file}" --check-only --quit 2>&1 | tee -a "${LOG_FILE}" || true
           done
-          if grep -E "Parse Error:" "${LOGS_DIR}/check.log"; then
+          if grep -E "Parse Error:" "${LOG_FILE}"; then
             echo "::error::GDScript parse errors found in check.log"
             exit 1
           fi
@@ -143,28 +171,28 @@ jobs:
       - name: 9. Run automated headless tests
         run: |
           set -o pipefail
-          godot --headless --path . --script res://tests/test_runner.gd 2>&1 | tee "${LOGS_DIR}/tests.log"
+          godot --headless --path "${PROJECT_DIR}" --script res://tests/test_runner.gd 2>&1 | tee "${GITHUB_WORKSPACE}/${LOGS_DIR}/tests.log"
 
       - name: 10. Export Android ARM64 APK
         run: |
           set -euo pipefail
-          OUT_APK="${ARTIFACT_DIR}/webbound-arm64-${BUILD_MODE}.apk"
+          OUT_APK="${GITHUB_WORKSPACE}/${ARTIFACT_DIR}/webbound-arm64-${BUILD_MODE}.apk"
           if [ "${BUILD_MODE}" = "release" ]; then
-            godot --headless --path . --export-release "${EXPORT_PRESET}" "${OUT_APK}" 2>&1 | tee "${LOGS_DIR}/export.log"
+            godot --headless --path "${PROJECT_DIR}" --export-release "${EXPORT_PRESET}" "${OUT_APK}" 2>&1 | tee "${GITHUB_WORKSPACE}/${LOGS_DIR}/export.log"
           else
-            godot --headless --path . --export-debug "${EXPORT_PRESET}" "${OUT_APK}" 2>&1 | tee "${LOGS_DIR}/export.log"
+            godot --headless --path "${PROJECT_DIR}" --export-debug "${EXPORT_PRESET}" "${OUT_APK}" 2>&1 | tee "${GITHUB_WORKSPACE}/${LOGS_DIR}/export.log"
           fi
           ls -lh "${OUT_APK}"
 
       - name: 11. Verify APK integrity, ARM64 ABI, and signature
         run: |
           set -euo pipefail
-          OUT_APK="${ARTIFACT_DIR}/webbound-arm64-${BUILD_MODE}.apk"
+          OUT_APK="${GITHUB_WORKSPACE}/${ARTIFACT_DIR}/webbound-arm64-${BUILD_MODE}.apk"
           test -s "${OUT_APK}"
-          unzip -l "${OUT_APK}" | tee "${LOGS_DIR}/apk_contents.log" | grep -q "lib/arm64-v8a/"
+          unzip -l "${OUT_APK}" | tee "${GITHUB_WORKSPACE}/${LOGS_DIR}/apk_contents.log" | grep -q "lib/arm64-v8a/"
           APKSIGNER="${ANDROID_HOME}/build-tools/${ANDROID_BUILD_TOOLS}/apksigner"
-          "${APKSIGNER}" verify --verbose "${OUT_APK}" | tee "${LOGS_DIR}/apksigner.log"
-          sha256sum "${OUT_APK}" | tee "${LOGS_DIR}/apk_sha256.txt"
+          "${APKSIGNER}" verify --verbose "${OUT_APK}" | tee "${GITHUB_WORKSPACE}/${LOGS_DIR}/apksigner.log"
+          sha256sum "${OUT_APK}" | tee "${GITHUB_WORKSPACE}/${LOGS_DIR}/apk_sha256.txt"
 
       - name: 12. Publish APK and logs artifacts
         if: always()
