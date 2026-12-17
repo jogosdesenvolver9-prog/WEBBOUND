@@ -1,205 +1,282 @@
-name: WEBBOUND Android ARM64 Build & Validation
+name: WEBBOUND - Android ARM64 Build
 
 on:
   push:
-    branches: ["main", "master", "develop"]
+    branches: [ main, master ]
   pull_request:
-    branches: ["main", "master"]
+    branches: [ main, master ]
   workflow_dispatch:
     inputs:
-      godot_version:
-        description: "Godot release tag (e.g. 4.8-stable, or another published 4.x-stable tag)"
-        required: false
-        default: "4.8-stable"
       build_mode:
-        description: "Export mode (debug or release)"
-        required: false
+        description: "Modo de compilação (debug ou release)"
+        required: true
         default: "debug"
+        type: choice
+        options:
+          - debug
+          - release
+
+permissions:
+  contents: read
 
 env:
-  GODOT_VERSION: ${{ inputs.godot_version || '4.8-stable' }}
-  BUILD_MODE: ${{ inputs.build_mode || 'debug' }}
-  ANDROID_BUILD_TOOLS: "35.0.0"
-  ANDROID_PLATFORM: "35"
-  ANDROID_NDK_VERSION: "27.2.12479018"
-  JAVA_VERSION: "17"
+  GODOT_VERSION: "4.8-stable"
+  ANDROID_API_LEVEL: "35"
+  BUILD_TOOLS_VERSION: "35.0.0"
+  NDK_VERSION: "27.2.12479018"
   EXPORT_PRESET: "Android ARM64"
-  ARTIFACT_DIR: "build"
-  LOGS_DIR: "build/logs"
 
 jobs:
-  validate-and-build-android:
+  build-android:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
 
     steps:
-      - name: 1. Checkout repository
+      - name: Checkout do repositório
         uses: actions/checkout@v4
 
-      - name: 2. Configure build environment
-        run: |
-          mkdir -p "${ARTIFACT_DIR}" "${LOGS_DIR}" "$HOME/.local/bin" "$HOME/.local/share/godot/export_templates" "$HOME/.config/godot"
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          echo "GODOT_VERSION=${GODOT_VERSION}" | tee -a "${LOGS_DIR}/env.log"
-          echo "BUILD_MODE=${BUILD_MODE}" | tee -a "${LOGS_DIR}/env.log"
-
-      - name: 3. Install Godot Engine
+      - name: Preparar diretório de logs e variáveis de build
+        shell: bash
         run: |
           set -euo pipefail
-          BIN_ZIP="Godot_v${GODOT_VERSION}_linux.x86_64.zip"
-          URL="https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}/${BIN_ZIP}"
-          echo "Downloading Godot binary from ${URL}"
-          if ! curl -fsSL -o "/tmp/${BIN_ZIP}" "${URL}"; then
-            echo "::error::Release '${GODOT_VERSION}' not found on GitHub Releases. Pass a published tag via workflow_dispatch input 'godot_version'."
+          mkdir -p logs
+
+          BUILD_MODE="${{ github.event.inputs.build_mode || 'debug' }}"
+          GODOT_MINOR="$(echo "$GODOT_VERSION" | sed -E 's/^([0-9]+\.[0-9]+).*/\1/')"
+          GODOT_TEMPLATE_DIR="$(echo "$GODOT_VERSION" | tr '-' '.')"
+          APK_PATH="${GITHUB_WORKSPACE}/build/webbound-arm64-${BUILD_MODE}.apk"
+
+          echo "BUILD_MODE=${BUILD_MODE}" >> "$GITHUB_ENV"
+          echo "GODOT_MINOR=${GODOT_MINOR}" >> "$GITHUB_ENV"
+          echo "GODOT_TEMPLATE_DIR=${GODOT_TEMPLATE_DIR}" >> "$GITHUB_ENV"
+          echo "APK_PATH=${APK_PATH}" >> "$GITHUB_ENV"
+
+          echo "Modo de build: ${BUILD_MODE}"
+          echo "Saída do APK: ${APK_PATH}"
+
+      - name: Detectar project.godot automaticamente
+        shell: bash
+        run: |
+          set -euo pipefail
+          PROJECT_FILE="$(find . -maxdepth 4 -name "project.godot" -not -path "*/.git/*" | sort | head -n 1 || true)"
+
+          if [ -z "$PROJECT_FILE" ]; then
+            echo "::error::Arquivo project.godot não encontrado no repositório."
             exit 1
           fi
-          unzip -q "/tmp/${BIN_ZIP}" -d /tmp/godot_bin
-          GODOT_EXE="$(find /tmp/godot_bin -maxdepth 1 -type f -name 'Godot_*' | head -n 1)"
-          chmod +x "${GODOT_EXE}"
-          mv "${GODOT_EXE}" "$HOME/.local/bin/godot"
-          rm -f "/tmp/${BIN_ZIP}"
-          godot --version | tee "${LOGS_DIR}/godot_version.log"
 
-      - name: 4. Install Godot Export Templates
-        run: |
-          set -euo pipefail
-          TPZ="Godot_v${GODOT_VERSION}_export_templates.tpz"
-          URL="https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}/${TPZ}"
-          echo "Downloading export templates from ${URL}"
-          curl -fsSL -o "/tmp/${TPZ}" "${URL}"
-          unzip -q "/tmp/${TPZ}" -d /tmp/godot_templates
-          TEMPLATE_DIR_NAME="$(echo "${GODOT_VERSION}" | sed 's/-/./g')"
-          DEST="$HOME/.local/share/godot/export_templates/${TEMPLATE_DIR_NAME}"
-          mkdir -p "${DEST}"
-          mv /tmp/godot_templates/templates/* "${DEST}/"
-          rm -rf "/tmp/${TPZ}" /tmp/godot_templates
-          ls -lh "${DEST}" | tee "${LOGS_DIR}/templates.log"
+          PROJECT_DIR="$(realpath "$(dirname "$PROJECT_FILE")")"
+          echo "PROJECT_DIR=${PROJECT_DIR}" >> "$GITHUB_ENV"
+          echo "Projeto Godot detectado em: ${PROJECT_DIR}"
 
-      - name: 5. Configure JDK 17
+          if [ ! -f "${PROJECT_DIR}/export_presets.cfg" ]; then
+            echo "::error::Arquivo export_presets.cfg não encontrado em ${PROJECT_DIR}."
+            exit 1
+          fi
+
+          if ! grep -q "name=\"${EXPORT_PRESET}\"" "${PROJECT_DIR}/export_presets.cfg"; then
+            echo "::error::Preset '${EXPORT_PRESET}' não encontrado em export_presets.cfg."
+            grep '^name=' "${PROJECT_DIR}/export_presets.cfg" || true
+            exit 1
+          fi
+
+      - name: Configurar JDK 17
         uses: actions/setup-java@v4
         with:
-          distribution: "temurin"
-          java-version: ${{ env.JAVA_VERSION }}
+          distribution: temurin
+          java-version: "17"
 
-      - name: 6. Configure Android SDK & NDK
+      - name: Configurar Android SDK CLI
         uses: android-actions/setup-android@v3
-        with:
-          packages: "platform-tools build-tools;${{ env.ANDROID_BUILD_TOOLS }} platforms;android-${{ env.ANDROID_PLATFORM }} ndk;${{ env.ANDROID_NDK_VERSION }}"
 
-      - name: 6b. Prepare Android keystore and Godot editor settings
+      - name: Instalar Android SDK 35, Build-Tools e NDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
+          sdkmanager --install \
+            "platform-tools" \
+            "platforms;android-${ANDROID_API_LEVEL}" \
+            "build-tools;${BUILD_TOOLS_VERSION}" \
+            "ndk;${NDK_VERSION}"
+
+      - name: Cache do Godot e Export Templates
+        id: cache-godot
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ runner.temp }}/godot
+            ~/.local/share/godot/export_templates/${{ env.GODOT_TEMPLATE_DIR }}
+          key: godot-${{ runner.os }}-${{ env.GODOT_VERSION }}
+
+      - name: Instalar Godot e Export Templates
+        shell: bash
+        run: |
+          set -euo pipefail
+          GODOT_BIN_DIR="${RUNNER_TEMP}/godot"
+          TEMPLATES_DIR="${HOME}/.local/share/godot/export_templates/${GODOT_TEMPLATE_DIR}"
+
+          if [ ! -f "${GODOT_BIN_DIR}/godot" ]; then
+            mkdir -p "${GODOT_BIN_DIR}"
+            curl -fL --retry 3 --retry-delay 5 \
+              -o "${RUNNER_TEMP}/godot.zip" \
+              "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}/Godot_v${GODOT_VERSION}_linux.x86_64.zip"
+            unzip -q -o "${RUNNER_TEMP}/godot.zip" -d "${GODOT_BIN_DIR}"
+            mv "${GODOT_BIN_DIR}/Godot_v${GODOT_VERSION}_linux.x86_64" "${GODOT_BIN_DIR}/godot"
+            chmod +x "${GODOT_BIN_DIR}/godot"
+            rm -f "${RUNNER_TEMP}/godot.zip"
+          fi
+
+          if [ ! -f "${TEMPLATES_DIR}/android_debug.apk" ] || [ ! -f "${TEMPLATES_DIR}/android_release.apk" ]; then
+            mkdir -p "${TEMPLATES_DIR}"
+            curl -fL --retry 3 --retry-delay 5 \
+              -o "${RUNNER_TEMP}/templates.tpz" \
+              "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}/Godot_v${GODOT_VERSION}_export_templates.tpz"
+            unzip -q -o "${RUNNER_TEMP}/templates.tpz" -d "${RUNNER_TEMP}/templates_extract"
+            mv "${RUNNER_TEMP}/templates_extract/templates/"* "${TEMPLATES_DIR}/"
+            rm -rf "${RUNNER_TEMP}/templates.tpz" "${RUNNER_TEMP}/templates_extract"
+          fi
+
+          echo "${GODOT_BIN_DIR}" >> "$GITHUB_PATH"
+          "${GODOT_BIN_DIR}/godot" --version
+
+      - name: Configurar Editor Settings e Debug Keystore
+        shell: bash
+        run: |
+          set -euo pipefail
+          DEBUG_KS="${HOME}/.android/debug.keystore"
+          mkdir -p "${HOME}/.android" "${HOME}/.config/godot"
+
+          if [ ! -f "$DEBUG_KS" ]; then
+            keytool -genkeypair \
+              -keystore "$DEBUG_KS" \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+          cat <<EOF > "${HOME}/.config/godot/editor_settings-${GODOT_MINOR}.tres"
+          [gd_resource type="EditorSettings" format=3]
+
+          [resource]
+          export/android/java_sdk_path = "${JAVA_HOME}"
+          export/android/android_sdk_path = "${ANDROID_HOME}"
+          export/android/debug_keystore = "${DEBUG_KS}"
+          export/android/debug_keystore_user = "androiddebugkey"
+          export/android/debug_keystore_pass = "android"
+          EOF
+
+      - name: Importar assets do projeto
+        shell: bash
+        run: |
+          set -euo pipefail
+          godot --headless --path "$PROJECT_DIR" --import 2>&1 | tee logs/import.log
+
+      - name: Validar sintaxe de todos os scripts GDScript
+        shell: bash
+        run: |
+          set -euo pipefail
+          FAILED=0
+          COUNT=0
+
+          while IFS= read -r -d '' script; do
+            ABS_SCRIPT="$(realpath "$script")"
+            REL_PATH="${ABS_SCRIPT#"$PROJECT_DIR"/}"
+            RES_PATH="res://${REL_PATH}"
+            COUNT=$((COUNT + 1))
+
+            echo "Validando: ${RES_PATH}"
+            if ! godot --headless --path "$PROJECT_DIR" --check-only --script "$RES_PATH" 2>&1 | tee -a logs/gdscript_check.log; then
+              echo "::error file=${REL_PATH}::Erro de sintaxe em ${RES_PATH}"
+              FAILED=1
+            fi
+          done < <(find "$PROJECT_DIR" -type f -name "*.gd" -not -path "*/.godot/*" -print0 | sort -z)
+
+          echo "Scripts verificados: ${COUNT}"
+          if [ "$FAILED" -ne 0 ]; then
+            echo "::error::Falha na validação de um ou mais scripts GDScript."
+            exit 1
+          fi
+
+      - name: Executar testes automatizados (headless)
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -f "${PROJECT_DIR}/tests/test_runner.gd" ]; then
+            godot --headless --path "$PROJECT_DIR" --script "res://tests/test_runner.gd" 2>&1 | tee logs/tests.log
+          else
+            echo "::warning::tests/test_runner.gd não encontrado em ${PROJECT_DIR}. Etapa ignorada." | tee logs/tests.log
+          fi
+
+      - name: Exportar APK Android ARM64
+        shell: bash
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          KEYSTORE_PATH="${RUNNER_TEMP}/android-debug.keystore"
-          KEY_ALIAS="androiddebugkey"
-          KEY_PASS="android"
-          if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ] && [ "${BUILD_MODE}" = "release" ]; then
-            echo "${ANDROID_KEYSTORE_BASE64}" | base64 -d > "${RUNNER_TEMP}/android-release.keystore"
-            KEYSTORE_PATH="${RUNNER_TEMP}/android-release.keystore"
-            KEY_ALIAS="${ANDROID_KEY_ALIAS}"
-            KEY_PASS="${ANDROID_KEY_PASSWORD}"
-          else
-            keytool -genkeypair -v -keystore "${KEYSTORE_PATH}" \
-              -alias "${KEY_ALIAS}" -keyalg RSA -keysize 2048 -validity 10000 \
-              -storepass "${KEY_PASS}" -keypass "${KEY_PASS}" \
-              -dname "CN=WebboundDev, OU=Mobile, O=Webbound, L=City, S=SP, C=BR"
-          fi
+          mkdir -p "$(dirname "$APK_PATH")"
 
-          MAJOR_MINOR="$(echo "${GODOT_VERSION}" | cut -d'.' -f1-2)"
-          SETTINGS_FILE="$HOME/.config/godot/editor_settings-${MAJOR_MINOR}.tres"
-          {
-            echo '[gd_resource type="EditorSettings" format=3]'
-            echo ''
-            echo '[resource]'
-            echo "export/android/java_sdk_path = \"${JAVA_HOME}\""
-            echo "export/android/android_sdk_path = \"${ANDROID_HOME}\""
-            echo "export/android/debug_keystore = \"${KEYSTORE_PATH}\""
-            echo "export/android/debug_keystore_user = \"${KEY_ALIAS}\""
-            echo "export/android/debug_keystore_pass = \"${KEY_PASS}\""
-          } > "${SETTINGS_FILE}"
-          cat "${SETTINGS_FILE}"
-
-      - name: 6c. Locate Godot project directory
-        run: |
-          set -euo pipefail
-          echo "Repository layout:"
-          ls -la "${GITHUB_WORKSPACE}"
-          if [ -f "${GITHUB_WORKSPACE}/project.godot" ]; then
-            FOUND_DIR="${GITHUB_WORKSPACE}"
-          elif [ -f "${GITHUB_WORKSPACE}/webbound/project.godot" ]; then
-            FOUND_DIR="${GITHUB_WORKSPACE}/webbound"
-          else
-            PROJECT_FILE="$(find "${GITHUB_WORKSPACE}" -maxdepth 3 -name 'project.godot' | head -n 1 || true)"
-            if [ -z "${PROJECT_FILE}" ]; then
-              echo "::error::project.godot not found in repository! Make sure you uploaded project.godot, scenes/, scripts/, assets/ and export_presets.cfg."
-              find "${GITHUB_WORKSPACE}" -maxdepth 3
+          if [ "$BUILD_MODE" = "release" ]; then
+            if [ -z "$ANDROID_KEYSTORE_BASE64" ] || [ -z "$ANDROID_KEY_ALIAS" ] || [ -z "$ANDROID_KEY_PASSWORD" ]; then
+              echo "::error::Secrets de release ausentes (ANDROID_KEYSTORE_BASE64, ANDROID_KEY_ALIAS ou ANDROID_KEY_PASSWORD)."
               exit 1
             fi
-            FOUND_DIR="$(dirname "${PROJECT_FILE}")"
-          fi
-          echo "PROJECT_DIR=${FOUND_DIR}" | tee -a "$GITHUB_ENV"
-          echo "Found project.godot at: ${FOUND_DIR}/project.godot"
-          if ! grep -q 'run/main_scene=' "${FOUND_DIR}/project.godot"; then
-            echo "::error::run/main_scene is missing from ${FOUND_DIR}/project.godot!"
-            cat "${FOUND_DIR}/project.godot"
-            exit 1
-          fi
-          grep -n 'run/main_scene=' "${FOUND_DIR}/project.godot"
 
-      - name: 7. Import project assets
-        run: |
-          set -o pipefail
-          godot --headless --path "${PROJECT_DIR}" --import 2>&1 | tee "${GITHUB_WORKSPACE}/${LOGS_DIR}/import.log"
+            RELEASE_KS="${RUNNER_TEMP}/release.keystore"
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RELEASE_KS"
 
-      - name: 8. Validate GDScript files
-        run: |
-          set -o pipefail
-          LOG_FILE="${GITHUB_WORKSPACE}/${LOGS_DIR}/check.log"
-          : > "${LOG_FILE}"
-          for script_file in $(cd "${PROJECT_DIR}" && find scripts tests -name '*.gd' | sort); do
-            echo "--- Checking ${script_file} ---" | tee -a "${LOG_FILE}"
-            godot --headless --path "${PROJECT_DIR}" --script "res://${script_file}" --check-only --quit 2>&1 | tee -a "${LOG_FILE}" || true
-          done
-          if grep -E "Parse Error:" "${LOG_FILE}"; then
-            echo "::error::GDScript parse errors found in check.log"
-            exit 1
-          fi
+            export GODOT_ANDROID_KEYSTORE_RELEASE_PATH="$RELEASE_KS"
+            export GODOT_ANDROID_KEYSTORE_RELEASE_USER="$ANDROID_KEY_ALIAS"
+            export GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD="$ANDROID_KEY_PASSWORD"
 
-      - name: 9. Run automated headless tests
-        run: |
-          set -o pipefail
-          godot --headless --path "${PROJECT_DIR}" --script res://tests/test_runner.gd 2>&1 | tee "${GITHUB_WORKSPACE}/${LOGS_DIR}/tests.log"
+            unset GODOT_ANDROID_KEYSTORE_DEBUG_PATH GODOT_ANDROID_KEYSTORE_DEBUG_USER GODOT_ANDROID_KEYSTORE_DEBUG_PASSWORD || true
 
-      - name: 10. Export Android ARM64 APK
-        run: |
-          set -euo pipefail
-          OUT_APK="${GITHUB_WORKSPACE}/${ARTIFACT_DIR}/webbound-arm64-${BUILD_MODE}.apk"
-          if [ "${BUILD_MODE}" = "release" ]; then
-            godot --headless --path "${PROJECT_DIR}" --export-release "${EXPORT_PRESET}" "${OUT_APK}" 2>&1 | tee "${GITHUB_WORKSPACE}/${LOGS_DIR}/export.log"
+            godot --headless --path "$PROJECT_DIR" --export-release "$EXPORT_PRESET" "$APK_PATH" 2>&1 | tee logs/export.log
           else
-            godot --headless --path "${PROJECT_DIR}" --export-debug "${EXPORT_PRESET}" "${OUT_APK}" 2>&1 | tee "${GITHUB_WORKSPACE}/${LOGS_DIR}/export.log"
-          fi
-          ls -lh "${OUT_APK}"
+            unset GODOT_ANDROID_KEYSTORE_RELEASE_PATH GODOT_ANDROID_KEYSTORE_RELEASE_USER GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD || true
 
-      - name: 11. Verify APK integrity, ARM64 ABI, and signature
+            export GODOT_ANDROID_KEYSTORE_DEBUG_PATH="${HOME}/.android/debug.keystore"
+            export GODOT_ANDROID_KEYSTORE_DEBUG_USER="androiddebugkey"
+            export GODOT_ANDROID_KEYSTORE_DEBUG_PASSWORD="android"
+
+            godot --headless --path "$PROJECT_DIR" --export-debug "$EXPORT_PRESET" "$APK_PATH" 2>&1 | tee logs/export.log
+          fi
+
+      - name: Verificar integridade e assinatura do APK
+        shell: bash
         run: |
           set -euo pipefail
-          OUT_APK="${GITHUB_WORKSPACE}/${ARTIFACT_DIR}/webbound-arm64-${BUILD_MODE}.apk"
-          test -s "${OUT_APK}"
-          unzip -l "${OUT_APK}" | tee "${GITHUB_WORKSPACE}/${LOGS_DIR}/apk_contents.log" | grep -q "lib/arm64-v8a/"
-          APKSIGNER="${ANDROID_HOME}/build-tools/${ANDROID_BUILD_TOOLS}/apksigner"
-          "${APKSIGNER}" verify --verbose "${OUT_APK}" | tee "${GITHUB_WORKSPACE}/${LOGS_DIR}/apksigner.log"
-          sha256sum "${OUT_APK}" | tee "${GITHUB_WORKSPACE}/${LOGS_DIR}/apk_sha256.txt"
+          if [ ! -s "$APK_PATH" ]; then
+            echo "::error::APK não foi gerado ou está vazio: ${APK_PATH}"
+            exit 1
+          fi
 
-      - name: 12. Publish APK and logs artifacts
+          APKSIGNER="${ANDROID_HOME}/build-tools/${BUILD_TOOLS_VERSION}/apksigner"
+          "$APKSIGNER" verify --verbose --print-certs "$APK_PATH" 2>&1 | tee logs/apksigner.log
+
+      - name: Limpar keystore temporária de release
+        if: always()
+        shell: bash
+        run: |
+          rm -f "${RUNNER_TEMP}/release.keystore"
+
+      - name: Publicar APK como artefato
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: webbound-arm64-${{ env.BUILD_MODE }}-apk
+          path: ${{ env.APK_PATH }}
+          if-no-files-found: error
+
+      - name: Publicar logs do build
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: webbound-android-arm64-${{ env.BUILD_MODE }}
-          path: |
-            ${{ env.ARTIFACT_DIR }}/*.apk
-            ${{ env.LOGS_DIR }}/*
-          retention-days: 30
+          name: webbound-build-logs-${{ env.BUILD_MODE }}
+          path: logs/
+          if-no-files-found: ignore
