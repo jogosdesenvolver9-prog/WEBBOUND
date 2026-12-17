@@ -63,13 +63,13 @@ jobs:
           set -euo pipefail
           VERSION="4.8-stable"
           mkdir -p "$RUNNER_TEMP/godot"
-          curl -fL --retry 3 "https://github.com/godotengine/godot/releases/download/Godot_v${VERSION}/Godot_v${VERSION}_linux.x86_64.zip" -o "$RUNNER_TEMP/godot.zip"
+          curl -fL --retry 3 "https://github.com/godotengine/godot/releases/download/4.8-stable/Godot_v4.8-stable_linux.x86_64.zip" -o "$RUNNER_TEMP/godot.zip"
           unzip -q "$RUNNER_TEMP/godot.zip" -d "$RUNNER_TEMP/godot"
           GODOT_BIN="$(find "$RUNNER_TEMP/godot" -maxdepth 1 -type f -name 'Godot*linux.x86_64' | head -1)"
           test -n "$GODOT_BIN"
           chmod +x "$GODOT_BIN"
           sudo ln -sf "$GODOT_BIN" /usr/local/bin/godot
-          curl -fL --retry 3 "https://github.com/godotengine/godot/releases/download/Godot_v${VERSION}/Godot_v${VERSION}_export_templates.tpz" -o "$RUNNER_TEMP/templates.tpz"
+          curl -fL --retry 3 "https://github.com/godotengine/godot/releases/download/4.8-stable/Godot_v4.8-stable_export_templates.tpz" -o "$RUNNER_TEMP/templates.tpz"
           mkdir -p "$RUNNER_TEMP/templates"
           unzip -q "$RUNNER_TEMP/templates.tpz" -d "$RUNNER_TEMP/templates"
           mkdir -p "$HOME/.local/share/godot/export_templates/4.8.stable"
