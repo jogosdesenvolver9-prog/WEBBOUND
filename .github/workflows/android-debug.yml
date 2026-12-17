@@ -75,24 +75,22 @@ jobs:
 
           python3 - <<'PY'
           from pathlib import Path
-          import re
           p = Path("project/project.godot")
-          text = p.read_text(encoding="utf-8")
+          lines = p.read_text(encoding="utf-8").splitlines()
           setting = "textures/vram_compression/import_etc2_astc=true"
-          if not re.search(r"(?m)^textures/vram_compression/import_etc2_astc\\s*=", text):
-              m = re.search(r"(?m)^\\[rendering\\]\\s*$", text)
-              if m:
-                  text = text[:m.end()] + "\\n" + setting + text[m.end():]
+          if not any(line.strip().startswith("textures/vram_compression/import_etc2_astc=") for line in lines):
+              if "[rendering]" in lines:
+                  lines.insert(lines.index("[rendering]") + 1, setting)
               else:
-                  text += "\\n[rendering]\\n" + setting + "\\n"
-          p.write_text(text, encoding="utf-8")
+                  lines.extend(["", "[rendering]", setting])
+          p.write_text("\\n".join(lines) + "\\n", encoding="utf-8")
           PY
 
           echo "Android export preset:"
           cat project/export_presets.cfg
-          grep -q '^\\[preset.0\\]$' project/export_presets.cfg
-          grep -q '^platform="Android"$' project/export_presets.cfg
-          grep -q '^architectures/arm64-v8a=true$' project/export_presets.cfg
+          grep -Fq '[preset.0]' project/export_presets.cfg
+          grep -Fq 'platform="Android"' project/export_presets.cfg
+          grep -Fq 'architectures/arm64-v8a=true' project/export_presets.cfg
 
       - name: Set up Java 17
         uses: actions/setup-java@v4
